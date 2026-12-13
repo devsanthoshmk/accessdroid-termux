@@ -3,6 +3,30 @@
 Control apps on your Android device **directly from Termux** (no wireless ADB,
 no USB cable, no root) using an AccessibilityService + `termux-am`.
 
+> **Fork notice — this is the maintained build for the Termux bridge.**
+> This repository is a fork of
+> [yashas-13/accessdroid-termux](https://github.com/yashas-13/accessdroid-termux),
+> the original project and source of AccessDroid and `amctl`.
+> The changes described below (authenticated loopback bridge, UI-tree XML over
+> IPC, `PackageInstaller` installs, `amctl install/status/pair`, copyable
+> pairing key, `build-local.sh`) exist **only in this fork**, starting at
+> version `1.0.7`. They are not part of upstream `v1.0.4`. Bug reports and
+> patches for these changes belong here; the original design and app credit
+> belong upstream. Both are MIT licensed — see [LICENSE](LICENSE).
+
+**Changes in this fork**
+
+- `TermuxBridge`: authenticated loopback (`127.0.0.1:48723`) bridge with an
+  HMAC-SHA256 handshake; returns the active window's accessibility XML.
+- `amctl tree` prints that XML directly (no logcat scraping).
+- `amctl install <apk>` installs or updates an APK through Android's
+  `PackageInstaller`; `amctl status` reports the result.
+- Silent updates where Android permits them (installer of record or
+  self-update, recent target SDK, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`);
+  Android's confirmation dialog is shown when the platform mandates it.
+- Copyable pairing key in the app; `build-local.sh` builds with Termux
+  packages only and keeps Termux paired with the built APK.
+
 > 📺 **Newer/complete: for on-screen input (clicks, scrolls, typing into
 > fields) Android REQUIRES an AccessibilityService.** `termux-am` alone can
 > manage apps (start/stop/grant-perms) but **cannot** inject gestures — see the
@@ -34,7 +58,10 @@ no USB cable, no root) using an AccessibilityService + `termux-am`.
 | **Scroll-to text** | AccessDroid node action | `amctl scrollto "Sign in"` |
 | **Back / Home / Recents** | global action | `amctl back\|home\|recents` |
 | **Screenshot** (live monitor) | `takeScreenshot` API | `amctl screenshot` |
-| **Inspect UI tree** | dump nodes to log | `amctl tree` then `log ... AccessDroid` |
+| **Inspect UI tree** | AccessibilityService over loopback | `amctl tree` → XML |
+| **Install / update an APK** | `PackageInstaller` session | `amctl install <apk>` |
+| **Last install result** | session status broadcast | `amctl status` |
+| **Pair Termux with AccessDroid** | HMAC key shown in app | `amctl pair` |
 
 ## Compatibility
 - Minimum Android: **7.0** (API 24 / `minSdkVersion 24`)
@@ -59,10 +86,16 @@ Accessibility settings, enables the termux-am socket, and runs a quick test.
 
 ### 1. Build the APK (inside Termux)
 ```sh
-cd ~/bin/accessdroid
-./build.sh
-# → produces ~/bin/accessdroid/build/AccessDroid.apk
+cd ~/acode/accessdroid-termux/accessdroid
+./build-local.sh
+# → produces accessdroid/build/local/AccessDroid.apk
 ```
+`build-local.sh` uses the Termux `aapt2`, `openjdk` and `apksigner` packages plus
+R8 downloaded into `~/.cache/accessdroid-build/`; no Android SDK is required.
+Each build also writes the pairing key to `~/.config/accessdroid/bridge.key`
+so `amctl` is paired with that APK. Pass `--rotate-key` to start a new key.
+
+The older `./build.sh` expects a full Android SDK under `~/android-sdk/`.
 
 ### 2. Install the APK
 ```sh
@@ -88,7 +121,34 @@ amctl launch chrome # launch an app
 amctl tap 540 960   # tap center screen
 amctl type "hi"     # type into a focused field
 amctl screenshot    # capture screen
+amctl tree          # print the active window's accessibility XML
 ```
+
+## Termux bridge (v1.0.7+)
+
+While the AccessibilityService is connected it listens on `127.0.0.1:48723`.
+Termux authenticates with the pairing key shown under **AccessDroid → Show
+Termux pairing key → Copy key**, then sends a one-byte opcode:
+
+| Opcode | Command | Reply |
+|---|---|---|
+| `1` | `amctl tree` | accessibility XML of the active window |
+| `2` | `amctl install <apk>` | APK bytes (uint32 length + data), JSON status |
+| `3` | `amctl status` | JSON status of the last install |
+
+The handshake proves the key in both directions with HMAC-SHA256 over nonces,
+so the key itself is never sent. The listener closes when the service is
+disabled. There is no foreground or extra background service.
+
+`amctl install` writes the APK to a `PackageInstaller` session and commits it
+with `USER_ACTION_NOT_REQUIRED`. Android silently applies the update only when
+all platform conditions hold: AccessDroid is the app's installer of record or
+updating itself, the target app targets a recent enough API, and
+`UPDATE_PACKAGES_WITHOUT_USER_ACTION` is declared. Otherwise Android sends
+`STATUS_PENDING_USER_ACTION` and the confirmation screen opens; there is no
+way around it without root, ADB, Shizuku, or device-owner status. Allow
+AccessDroid under **Settings → Apps → Special access → Install unknown apps**
+so first installs can proceed.
 
 ## Live screen monitoring
 `amctl screenshot` triggers `AccessibilityService.takeScreenshot()` (API 33+).
@@ -105,10 +165,16 @@ done
 `logcat -s AccessDroid`.)
 
 ## Security
-- Service only accepts commands carrying a shared secret
-  (`termux-accessdroid-2025`) — embedded in `amctl`.
-- Broadcasts are explicit (`-p com.accessdroid.termux`), not broadcast to all
-  apps.
+- The loopback bridge requires an HMAC-SHA256 handshake with a per-build
+  pairing key; either side proves possession, and the key is not transmitted.
+  The bridge only binds `127.0.0.1`, so it is not reachable over Wi-Fi.
+- The older broadcast commands still require the shared secret
+  (`termux-accessdroid-2025`) and are sent explicitly to
+  `com.accessdroid.termux`, not to every app.
+- The pairing key grants access to screen contents and to APK installation.
+  Treat it as a password: it lives in `~/.config/accessdroid/bridge.key`
+  (mode 600) and `~/.cache/accessdroid-build/pairing.key`, never in this repo.
+- The Settings dialog that shows the key is marked `FLAG_SECURE`.
 
 ## Onboarding & Status (Settings UI)
 Since v1.0.3, AccessDroid ships an **on-device onboarding app** (a launcher
@@ -189,6 +255,20 @@ performs the gesture. Auto-loop chains steps for multi-step automation.
 > on-device SLM, point the endpoint at a local server (e.g. Ollama)
 > exposing a compatible `/v1/chat/completions` route.
 
+## Attribution and license
+
+- Original project: [yashas-13/accessdroid-termux](https://github.com/yashas-13/accessdroid-termux) —
+  AccessDroid app, AccessibilityService design, `amctl`, and the VLM agent.
+- This fork: [devsanthoshmk/accessdroid-termux](https://github.com/devsanthoshmk/accessdroid-termux) —
+  adds the Termux bridge, UI-tree XML IPC, `PackageInstaller` installs, and the
+  `build-local.sh` toolchain described above.
+- Both are distributed under the [MIT License](LICENSE),
+  Copyright (c) 2025 yashas-13. This fork keeps the same license and adds no
+  different terms. The original copyright notice is retained.
+
+If you use or modify this work, keep the upstream copyright notice and link the
+original project.
+
 ## Releases
 Latest APK is the **[latest release](https://github.com/yashas-13/accessdroid-termux/releases/latest)** (`v1.0.3`).
 
@@ -253,9 +333,14 @@ If empty, the service is not enabled.
 ## Files
 | File | Purpose |
 |---|---|
-| `~/bin/accessdroid/AccessibilityServiceImpl.java` | AccessibilityService source |
-| `~/bin/accessdroid/SettingsActivity.java` | Onboarding + settings + status UI |
-| `~/bin/accessdroid/VlmAgentActivity.java` | Visual (VLM) agent loop |
-| `~/bin/accessdroid/build.sh` | builds signed APK from Termux |
-| `~/bin/accessdroid/build/AccessDroid.apk` | compiled APK |
-| `~/bin/amctl` | Termux CLI control script (on `$PATH`) |
+| `accessdroid/AccessibilityServiceImpl.java` | AccessibilityService source |
+| `accessdroid/src/TermuxBridge.java` | Loopback bridge: HMAC, UI tree, install, status |
+| `accessdroid/src/InstallCoordinator.java` | `PackageInstaller` sessions |
+| `accessdroid/src/InstallResultReceiver.java` | Session results, confirmation handoff |
+| `accessdroid/src/SettingsActivity.java` | Onboarding + settings + status UI |
+| `accessdroid/src/VlmAgentActivity.java` | Visual (VLM) agent loop |
+| `accessdroid/build-local.sh` | builds a signed APK with Termux packages |
+| `accessdroid/build.sh` | legacy build path that expects `~/android-sdk` |
+| `accessdroid/build/local/AccessDroid.apk` | compiled APK |
+| `amctl` | Termux CLI control script |
+| `AGENTS.md` | repository guide for coding agents |

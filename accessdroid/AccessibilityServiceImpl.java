@@ -64,6 +64,7 @@ public class AccessibilityServiceImpl extends AccessibilityService {
     static AccessibilityServiceImpl sInstance;
     int screenW, screenH;
     BroadcastReceiver receiver;
+    private TermuxBridge uiTreeSocket;
     Handler handler = new Handler(Looper.getMainLooper());
     // Shared secret – set via build-time constant or default. amctl must send it.
     static final String SECRET = "termux-accessdroid-2025";
@@ -134,6 +135,13 @@ public class AccessibilityServiceImpl extends AccessibilityService {
         filter.addAction(ACTION_OPEN_URI);
         filter.addAction(ACTION_POWER);
         registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+        try {
+            if (uiTreeSocket == null) {
+                uiTreeSocket = new TermuxBridge(this);
+            }
+        } catch (java.io.IOException error) {
+            Log.w(TAG, "Could not open Termux UI tree socket", error);
+        }
         Log.i(TAG, "AccessibilityService connected – ready");
     }
 
@@ -145,6 +153,9 @@ public class AccessibilityServiceImpl extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        if (uiTreeSocket != null) {
+            uiTreeSocket.close();
+        }
         super.onDestroy();
         if (receiver != null) {
             try { unregisterReceiver(receiver); } catch (Exception e) { }

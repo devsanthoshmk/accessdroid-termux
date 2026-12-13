@@ -43,8 +43,7 @@ echo "[3/7] Compile Java sources..."
 mkdir -p "$OUT/classes"
 SRCS=($(find "$PROJ" -maxdepth 2 -name '*.java' | sort))
 javac -encoding UTF-8 \
-    -source 1.8 -target 1.8 \
-    -bootclasspath "$ANDROID_JAR" \
+    --release 8 \
     -d "$OUT/classes" \
     -classpath "$ANDROID_JAR" \
     "${SRCS[@]}" "${RJAVADIR}" 2>&1 | tail -30

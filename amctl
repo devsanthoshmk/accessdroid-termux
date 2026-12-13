@@ -20,7 +20,10 @@
 #   grant    <app|pkg> <perm>   Grant a permission
 #   revoke   <app|pkg> <perm>   Revoke a permission
 #   clear    <app|pkg>          Clear app data/cache
-#   tree                         Dump current UI tree (adb logcat | grep AccessDroid)
+#   tree                         Print the active window's accessibility XML
+#   pair                         Save the key displayed in AccessDroid
+#   install   <apk>              Install or update an APK via PackageInstaller
+#   status                       Show the last install result
 #   tap      X Y [ms]           Tap at (X,Y); optional hold duration
 #   longpress X Y [ms]          Long-press at (X,Y); default 500ms
 #   swipe    X1 Y1 X2 Y2 [ms]   Swipe/drag
@@ -132,7 +135,128 @@ cmd_perms()  { local pkg; pkg=$(resolve_pkg "$1") || return $?; termux-am pm lis
 cmd_grant()  { local pkg; pkg=$(resolve_pkg "$1") || return $?; shift; local perm="$1"; termux-am pm grant "$pkg" "$perm" 2>/dev/null && echo "Granted $perm to $pkg"; }
 cmd_revoke() { local p; p=$(resolve_pkg "$1") || return $?; shift; local perm; termux-am pm revoke "${p}" "${1:-}" 2>/dev/null; }
 cmd_clear()  { local pkg; pkg=$(resolve_pkg "$1") || return $?; termux-am clear package "$pkg" 2>/dev/null && echo "Cleared $pkg"; }
-cmd_tree()   { echo "Run:  log -t 30s 'AccessDroid'   (or: termux-logcat -s AccessDroid)  then 'amctl tree'"; }
+cmd_bridge() {
+    ACCESSDROID_MODE="$1" ACCESSDROID_ARG="${2:-}" python3 - <<'PY'
+import getpass
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import struct
+import sys
+import xml.etree.ElementTree as ET
+
+PORT = 48723
+MAX_REPLY = 8 * 1024 * 1024
+OP_TREE, OP_INSTALL, OP_STATUS = 1, 2, 3
+MODE = os.environ["ACCESSDROID_MODE"]
+ARG = os.environ.get("ACCESSDROID_ARG", "")
+key_file = Path.home() / ".config" / "accessdroid" / "bridge.key"
+
+
+def save_key(value):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+        sys.exit("AccessDroid: that is not a pairing key")
+    os.umask(0o077)
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    pending = key_file.with_name(f".bridge-{secrets.token_hex(8)}")
+    with pending.open("x") as output:
+        output.write(value)
+    pending.replace(key_file)
+    key_file.chmod(0o600)
+
+
+def read_exact(stream, count):
+    chunks = []
+    while count:
+        chunk = stream.recv(count)
+        if not chunk:
+            raise ValueError("AccessDroid closed the connection")
+        chunks.append(chunk)
+        count -= len(chunk)
+    return b"".join(chunks)
+
+
+if MODE == "pair":
+    save_key(os.environ.get("ACCESSDROID_PAIRING_KEY") or getpass.getpass("AccessDroid pairing key: "))
+    print("Paired with AccessDroid.")
+    raise SystemExit(0)
+
+try:
+    key = key_file.read_bytes()
+except OSError:
+    sys.exit("No pairing key yet. Run `amctl pair` and paste the key from AccessDroid.")
+
+try:
+    with socket.create_connection(("127.0.0.1", PORT), timeout=10) as client:
+        client.settimeout(180)
+        nonce = secrets.token_bytes(32)
+        client.sendall(nonce)
+        server_nonce = read_exact(client, 32)
+        server_proof = read_exact(client, 32)
+        expected = hmac.digest(key, b"server" + nonce + server_nonce, hashlib.sha256)
+        if not hmac.compare_digest(server_proof, expected):
+            raise ValueError(
+                "AccessDroid did not accept the key. The app and this Termux may be paired "
+                "with different keys: open AccessDroid and run `amctl pair` again."
+            )
+        client.sendall(hmac.digest(key, b"client" + nonce + server_nonce, hashlib.sha256))
+
+        if MODE == "install":
+            try:
+                with open(ARG, "rb") as apk:
+                    size = os.fstat(apk.fileno()).st_size
+                    if size <= 0:
+                        sys.exit("That APK is empty.")
+                    client.sendall(bytes([OP_INSTALL]) + struct.pack(">I", size))
+                    while chunk := apk.read(256 * 1024):
+                        client.sendall(chunk)
+            except OSError as error:
+                sys.exit(f"Cannot read APK: {error}")
+        else:
+            client.sendall(bytes([OP_TREE if MODE == "tree" else OP_STATUS]))
+
+        reply = bytearray()
+        while chunk := client.recv(65536):
+            reply += chunk
+            if len(reply) > MAX_REPLY:
+                raise ValueError("Reply from AccessDroid is too large")
+except (OSError, ValueError) as error:
+    sys.exit(f"AccessDroid bridge unavailable: {error}")
+
+data = bytes(reply)
+if MODE == "tree":
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as error:
+        sys.exit(f"AccessDroid returned unreadable XML: {error}")
+    if root.tag == "error":
+        sys.exit(f"AccessDroid: {root.text}")
+    sys.stdout.buffer.write(data + b"\n")
+    raise SystemExit(0)
+
+try:
+    result = json.loads(data)
+except ValueError:
+    sys.exit(f"AccessDroid returned an unexpected reply: {data[:200]!r}")
+
+state = result.get("state", "unknown")
+print(f"state: {state}")
+for field in ("package", "versionCode", "session", "message", "detail"):
+    if result.get(field) is not None:
+        print(f"{field}: {result[field]}")
+if state in ("installed", "committed", "confirmation_opened", "awaiting_confirmation"):
+    if state == "confirmation_opened":
+        print("hint: confirm on the phone. For silent updates, allow AccessDroid under "
+              "Settings > Apps > Special access > Install unknown apps.")
+    raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
 
 # input / UI subcommands (via AccessDroid)
 
@@ -162,7 +286,8 @@ case "${1:-help}" in
     grant)     cmd_grant "${2:-}" "${3:-}" ;;
     revoke)    cmd_revoke "${2:-}" "${3:-}" ;;
     clear)     cmd_clear "${2:-}" ;;
-    tree)      cmd_tree ;;
+    tree|pair|status) cmd_bridge "$1" ;;
+    install)   [ -n "${2:-}" ] || { echo "usage: amctl install <apk>" >&2; exit 2; }; cmd_bridge install "$2" ;;
     tap)       cmd_tap "${2:-}" "${3:-}" "${4:-80}" ;;
     longpress) cmd_longpress "${2:-0}" "${3:-0}" "${4:-500}" ;;
     swipe)     cmd_swipe "${2:-0}" "${3:-0}" "${4:-0}" "${5:-0}" "${6:-300}" ;;

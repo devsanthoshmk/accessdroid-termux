@@ -2,6 +2,8 @@ package com.accessdroid.termux;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -96,6 +98,7 @@ public class SettingsActivity extends Activity {
 
         // ── QUICK ACTIONS card ──
         buildCard("QUICK ACTIONS");
+        actionButton("Show Termux pairing key", 0xFF1B5E20, view -> showPairingKeyDialog());
         actionButton("Open Accessibility Settings", 0xFF1B5E20, new View.OnClickListener() {
             public void onClick(View v) { openAccessibilitySettings(); }
         });
@@ -139,6 +142,58 @@ public class SettingsActivity extends Activity {
         super.onResume();
         refreshStatus();
         loadSavedConfig();
+    }
+
+    /**
+     * Shows the bridge key with a copy button. The dialog is marked secure so
+     * other apps cannot read it through screen capture.
+     */
+    private void showPairingKeyDialog() {
+        String key = TermuxBridge.pairingKey(this);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(16), dp(20), dp(4));
+
+        TextView hint = new TextView(this);
+        hint.setText("Paste this into Termux with: amctl pair\nIt grants access to screen contents, so treat it like a password.");
+        hint.setTextColor(TEXT_SECONDARY);
+        hint.setTextSize(13);
+        content.addView(hint);
+
+        TextView value = new TextView(this);
+        value.setText(key);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setTextSize(15);
+        value.setTextColor(ACCENT_CYAN);
+        value.setTextIsSelectable(true);
+        value.setPadding(dp(12), dp(12), dp(12), dp(12));
+        value.setBackgroundColor(BG_INPUT);
+        LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        valueParams.topMargin = dp(12);
+        content.addView(value, valueParams);
+
+        Button copy = new Button(this);
+        copy.setText("Copy key");
+        copy.setAllCaps(false);
+        copy.setOnClickListener(v -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("AccessDroid pairing key", key));
+            Toast.makeText(this, "Pairing key copied", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        copyParams.topMargin = dp(12);
+        content.addView(copy, copyParams);
+
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Termux pairing key")
+                .setView(content)
+                .setPositiveButton("Close", null)
+                .create();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
 
     // ═══════════════════════════════════════════════════════════════════
