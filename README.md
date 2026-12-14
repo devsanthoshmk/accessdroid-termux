@@ -344,3 +344,21 @@ If empty, the service is not enabled.
 | `accessdroid/build/local/AccessDroid.apk` | compiled APK |
 | `amctl` | Termux CLI control script |
 | `AGENTS.md` | repository guide for coding agents |
+# Termux lifecycle protocol (development)
+
+The lifecycle endpoint uses the existing authenticated AccessDroid TCP
+bridge. Opcode 4 takes a four-byte unsigned big-endian length followed by
+UTF-8 JSON (up to 1024 bytes). Replies are JSON and the connection closes
+after the reply.
+
+- `{"action":"arm","service":"example"}` records explicit startup intent.
+- `{"action":"status","service":"example"}` reports that intent (`armed`).
+- `{"action":"disarm","service":"example"}` records explicit shutdown intent.
+- `{"action":"termux-exit"}` disarms all registered services.
+
+The Python client is also a CLI for shell and non-Python consumers:
+`python3 termux_lifecycle.py status example`. Recovery starts must not
+re-arm a stopped service. These operations persist state in AccessDroid;
+they do not yet schedule a watchdog, dispatch a Termux command, or hook
+the Termux app's notification. An integration must wait for the disarm
+acknowledgment before acknowledging a deliberate stop.

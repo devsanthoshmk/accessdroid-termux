@@ -46,6 +46,7 @@ final class TermuxBridge {
     static final int OP_TREE = 1;
     static final int OP_INSTALL = 2;
     static final int OP_STATUS = 3;
+    static final int OP_LIFECYCLE = 4;
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private final ServerSocket server;
@@ -115,6 +116,10 @@ final class TermuxBridge {
                     reply.write(receiveApk(client.getInputStream()).getBytes(StandardCharsets.UTF_8));
                 } else if (opcode == OP_STATUS) {
                     reply.write(InstallCoordinator.lastStatus(service).getBytes(StandardCharsets.UTF_8));
+                } else if (opcode == OP_LIFECYCLE) {
+                    client.setSoTimeout(2000);
+                    reply.write(LifecycleState.handle(service, client.getInputStream())
+                            .toString().getBytes(StandardCharsets.UTF_8));
                 } else {
                     reply.write(errorJson("Unknown request").getBytes(StandardCharsets.UTF_8));
                 }
