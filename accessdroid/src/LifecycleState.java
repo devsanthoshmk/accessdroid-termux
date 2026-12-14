@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Durable recovery intent, separate from a process's current health. */
 final class LifecycleState {
+    static final String PREFS = "termux_lifecycle";
     private LifecycleState() { }
 
     static JSONObject handle(Context context, InputStream stream) throws IOException {
@@ -23,14 +24,21 @@ final class LifecycleState {
         }
         byte[] payload = new byte[size];
         input.readFully(payload);
+        synchronized (LifecycleState.class) {
+            return apply(context, payload);
+        }
+    }
+
+    private static JSONObject apply(Context context, byte[] payload) {
         try {
             JSONObject request = new JSONObject(new String(payload, StandardCharsets.UTF_8));
             String action = request.getString("action");
-            SharedPreferences state = context.getSharedPreferences("termux_lifecycle", Context.MODE_PRIVATE);
+            SharedPreferences state = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             if ("termux-exit".equals(action)) {
                 if (!state.edit().clear().commit()) {
                     return error("Could not record Termux Exit");
                 }
+                LifecycleAlarm.schedule(context);
                 return new JSONObject().put("ok", true);
             }
 
@@ -39,7 +47,24 @@ final class LifecycleState {
                 return error("Invalid service identifier");
             }
             switch (action) {
+                case "register":
+                    int port = request.getInt("port");
+                    String path = request.getString("healthPath");
+                    if (port < 1024 || port > 65535 || !path.matches("/[a-zA-Z0-9/_-]{0,127}")) {
+                        return error("Invalid loopback health endpoint");
+                    }
+                    if (!state.contains(service) && state.getAll().size() >= 8) {
+                        return error("At most eight services can be armed");
+                    }
+                    String endpoint = "http://127.0.0.1:" + port + path;
+                    if (!state.edit().putString(service, endpoint).commit()) {
+                        return error("Could not persist registration");
+                    }
+                    break;
                 case "arm":
+                    if (state.contains(service)) {
+                        break;
+                    }
                     if (!state.edit().putBoolean(service, true).commit()) {
                         return error("Could not arm recovery");
                     }
@@ -54,7 +79,10 @@ final class LifecycleState {
                 default:
                     return error("Unknown lifecycle action");
             }
-            return new JSONObject().put("ok", true).put("armed", state.getBoolean(service, false));
+            if (!"status".equals(action)) {
+                LifecycleAlarm.schedule(context);
+            }
+            return new JSONObject().put("ok", true).put("armed", state.contains(service));
         } catch (JSONException error) {
             return error("Invalid lifecycle request");
         }

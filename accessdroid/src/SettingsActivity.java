@@ -98,6 +98,8 @@ public class SettingsActivity extends Activity {
 
         // ── QUICK ACTIONS card ──
         buildCard("QUICK ACTIONS");
+        actionButton("Allow Termux recovery", 0xFF1B5E20, view ->
+                requestPermissions(new String[] {"com.termux.permission.RUN_COMMAND"}, 10));
         actionButton("Show Termux pairing key", 0xFF1B5E20, view -> showPairingKeyDialog());
         actionButton("Open Accessibility Settings", 0xFF1B5E20, new View.OnClickListener() {
             public void onClick(View v) { openAccessibilitySettings(); }

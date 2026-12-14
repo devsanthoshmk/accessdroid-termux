@@ -344,7 +344,8 @@ If empty, the service is not enabled.
 | `accessdroid/build/local/AccessDroid.apk` | compiled APK |
 | `amctl` | Termux CLI control script |
 | `AGENTS.md` | repository guide for coding agents |
-# Termux lifecycle protocol (development)
+
+## Termux lifecycle recovery
 
 The lifecycle endpoint uses the existing authenticated AccessDroid TCP
 bridge. Opcode 4 takes a four-byte unsigned big-endian length followed by
@@ -355,10 +356,21 @@ after the reply.
 - `{"action":"status","service":"example"}` reports that intent (`armed`).
 - `{"action":"disarm","service":"example"}` records explicit shutdown intent.
 - `{"action":"termux-exit"}` disarms all registered services.
+- `{"action":"register","service":"example","port":3010,"healthPath":"/health"}`
+  arms the loopback watchdog for a service.
 
 The Python client is also a CLI for shell and non-Python consumers:
-`python3 termux_lifecycle.py status example`. Recovery starts must not
-re-arm a stopped service. These operations persist state in AccessDroid;
-they do not yet schedule a watchdog, dispatch a Termux command, or hook
-the Termux app's notification. An integration must wait for the disarm
-acknowledgment before acknowledging a deliberate stop.
+`python3 termux_lifecycle.py status example`. In AccessDroid, grant **Allow
+Termux recovery**, and in Termux enable `allow-external-apps`. Place the
+idempotent shell launcher at `~/.config/accessdroid/lifecycle/example.sh`.
+Call `Lifecycle("example").register(3010)` on explicit startup. A recovery
+start must keep the existing registration and must not arm a stopped
+service. The watchdog checks registered endpoints about once a minute
+when Android permits, and dispatches unhealthy services through Termux
+`RUN_COMMAND`. This is recovery, not a process survival guarantee.
+
+A custom Stop notification should persist a local stop marker, disarm
+the registration, then stop the process. The launcher must honor that
+marker even when a recovery request is already queued. Explicit Start
+clears the marker and registers the service again. Stock Termux's built-in
+Exit is unchanged.

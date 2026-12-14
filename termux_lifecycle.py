@@ -15,14 +15,14 @@ class Lifecycle:
         self.service = service
         self.key_file = key_file or Path.home() / ".config/accessdroid/bridge.key"
 
-    def _request(self, action: str) -> dict:
+    def _request(self, action: str, **fields) -> dict:
         key = self.key_file.read_bytes().strip()
         client_nonce = secrets.token_bytes(32)
 
         def proof(role: bytes, server_nonce: bytes) -> bytes:
             return hmac.digest(key, role + client_nonce + server_nonce, hashlib.sha256)
 
-        payload = json.dumps({"action": action, "service": self.service}).encode()
+        payload = json.dumps({"action": action, "service": self.service, **fields}).encode()
         if len(payload) > 1024:
             raise ValueError("Lifecycle request exceeds 1024 bytes")
         with socket.create_connection(("127.0.0.1", 48723), timeout=2) as connection:
@@ -50,6 +50,10 @@ class Lifecycle:
         """Record an explicit stop before shutting the service down."""
         self._request("disarm")
 
+    def register(self, port: int, health_path: str = "/health") -> None:
+        """Arm monitoring with a loopback HTTP check and named recovery hook."""
+        self._request("register", port=port, healthPath=health_path)
+
     def termux_exit(self) -> None:
         """Disarm every service for a deliberate Termux notification Exit."""
         self._request("termux-exit")
@@ -57,8 +61,10 @@ class Lifecycle:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "arm", "disarm", "termux-exit"))
+    parser.add_argument("action", choices=("status", "arm", "disarm", "register", "termux-exit"))
     parser.add_argument("service", nargs="?")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--health-path", default="/health")
     arguments = parser.parse_args()
     if arguments.service is None and arguments.action != "termux-exit":
         parser.error("service is required")
@@ -70,6 +76,10 @@ if __name__ == "__main__":
             lifecycle.arm()
         elif arguments.action == "disarm":
             lifecycle.disarm()
+        elif arguments.action == "register":
+            if arguments.port is None:
+                parser.error("--port is required for register")
+            lifecycle.register(arguments.port, arguments.health_path)
         else:
             lifecycle.termux_exit()
     except (OSError, RuntimeError, ValueError) as error:
