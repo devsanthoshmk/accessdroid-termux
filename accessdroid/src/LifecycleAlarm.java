@@ -55,7 +55,11 @@ public final class LifecycleAlarm extends BroadcastReceiver {
 
     private static void checkOne(Context context) {
         for (Map.Entry<String, ?> entry : state(context).getAll().entrySet()) {
-            if (!(entry.getValue() instanceof String) || healthy((String) entry.getValue())) {
+            if (!(entry.getValue() instanceof String)) {
+                continue;
+            }
+            if (healthy((String) entry.getValue())) {
+                record(context, entry.getKey(), "healthy");
                 continue;
             }
             synchronized (LifecycleState.class) {
@@ -72,11 +76,19 @@ public final class LifecycleAlarm extends BroadcastReceiver {
                 command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
                 try {
                     context.startForegroundService(command);
+                    record(context, entry.getKey(), "start_requested");
                 } catch (RuntimeException error) {
+                    record(context, entry.getKey(), error.getClass().getSimpleName());
                     Log.w("AccessDroid", "Termux lifecycle launch rejected", error);
                 }
             }
         }
+    }
+
+    private static void record(Context context, String service, String result) {
+        context.getSharedPreferences("termux_lifecycle_checks", Context.MODE_PRIVATE).edit()
+                .putString(service, result)
+                .putLong(service + ":time", System.currentTimeMillis()).apply();
     }
 
     private static SharedPreferences state(Context context) {

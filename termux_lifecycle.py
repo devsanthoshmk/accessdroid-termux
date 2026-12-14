@@ -61,7 +61,7 @@ class Lifecycle:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "arm", "disarm", "register", "termux-exit"))
+    parser.add_argument("action", choices=("status", "diagnostics", "arm", "disarm", "register", "termux-exit"))
     parser.add_argument("service", nargs="?")
     parser.add_argument("--port", type=int)
     parser.add_argument("--health-path", default="/health")
@@ -72,6 +72,8 @@ if __name__ == "__main__":
     try:
         if arguments.action == "status":
             print("armed" if lifecycle.armed() else "disarmed")
+        elif arguments.action == "diagnostics":
+            print(json.dumps(lifecycle._request("status")))
         elif arguments.action == "arm":
             lifecycle.arm()
         elif arguments.action == "disarm":

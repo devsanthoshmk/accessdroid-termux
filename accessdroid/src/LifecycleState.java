@@ -82,7 +82,12 @@ final class LifecycleState {
             if (!"status".equals(action)) {
                 LifecycleAlarm.schedule(context);
             }
-            return new JSONObject().put("ok", true).put("armed", state.contains(service));
+            SharedPreferences checks = context.getSharedPreferences("termux_lifecycle_checks", Context.MODE_PRIVATE);
+            return new JSONObject().put("ok", true).put("armed", state.contains(service))
+                    .put("permissionGranted", context.checkSelfPermission("com.termux.permission.RUN_COMMAND")
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    .put("lastCheck", checks.getString(service, "not_checked"))
+                    .put("lastCheckAt", checks.getLong(service + ":time", 0));
         } catch (JSONException error) {
             return error("Invalid lifecycle request");
         }
