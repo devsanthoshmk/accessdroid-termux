@@ -374,3 +374,11 @@ the registration, then stop the process. The launcher must honor that
 marker even when a recovery request is already queued. Explicit Start
 clears the marker and registers the service again. Stock Termux's built-in
 Exit is unchanged.
+
+The reusable Termux-side framework lives in the global skill at
+`~/.agents/skills/termux-lifecycle-supervisor/` (`termux_lifecycle.py`,
+`lifecycle-hook.sh`, and `doctor`). It installs the named recovery hook for
+any service and handles the marker, registration, notifications, and
+diagnostics. Install the current library as
+`~/.config/accessdroid/termux_lifecycle.py` for OpenChamber and other
+consumers.
